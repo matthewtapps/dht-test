@@ -1,0 +1,64 @@
+--- src/IRrecv.cpp
++++ src/IRrecv.cpp
+@@ -243,7 +243,11 @@ IRAM_ATTR void gpio_intr() {
+     }
+   }
+   
++#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
++  timerAlarm(timer, MS_TO_USEC(params.timeout), false, 0);
++#else
+   timerAlarmEnable(timer);
++#endif
+ }
+ 
+ /// Class constructor
+@@ -359,7 +363,11 @@ void IRrecv::enableIRIn(bool pullup) {
+   }
+ #endif  // UNIT_TEST
+ 
++#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
++  timer = timerBegin(1000000);  // 1MHz frequency
++#else
+   timer = timerBegin(_timer_num, 80, true);
++#endif
+   // Ensure the timer is disabled.
+   disableIRIn();
+   if (params.rawbuf == NULL)
+@@ -368,8 +376,13 @@ void IRrecv::enableIRIn(bool pullup) {
+   // Set up the timeout interrupt.
+   _timer_num = 1;  // This *shouldn't* clash with Arduino usage.
+   params.timer = _timer_num;
++#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
++  timerAttachInterrupt(timer, &read_timeout);
++  timerAlarm(timer, MS_TO_USEC(params.timeout), false, 0);
++#else
+   timerAlarmWrite(timer, MS_TO_USEC(params.timeout), ONCE);
+   timerAttachInterrupt(timer, &read_timeout, false);
++#endif
+ 
+   // Set up the GPIO interrupt for the IR pin.
+   attachInterrupt(params.recvpin, gpio_intr, CHANGE);
+@@ -398,7 +411,11 @@ void IRrecv::disableIRIn() {
+   if (timer != NULL) {
+     // Disable the timer.
+     detachInterrupt(params.recvpin);
++#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
++    timerDetach(timer);
++#else
+     timerAlarmDisable(timer);
++#endif
+   }
+ #endif  // UNIT_TEST
+ }
+@@ -426,7 +443,11 @@ void IRrecv::resume() {
+   params.overflow = false;
+   params.timeout = false;
+   params.rawlen = 0;
++#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
++  timerRestart(timer);
++#else
+   timerAlarmDisable(timer);
++#endif
+ }
+ 
+ /// Make a copy of the interrupt state & buffer data.
