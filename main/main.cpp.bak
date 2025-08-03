@@ -1,0 +1,271 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <IRremoteESP8266.h>
+#include <IRsend.h>
+#include <ir_MitsubishiHeavy.h>
+#include <IRac.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <esp_log.h>
+#include "dht.h"
+
+// Pin definitions
+#define DHT_GPIO GPIO_NUM_5
+#define DHT_TYPE DHT_TYPE_DHT11  // Change to DHT_TYPE_DHT11 if using DHT11
+#define IR_LED_PIN 4
+
+// Constants
+static const char* TAG = "AC_CONTROL";
+
+// Test modes
+enum ac_test_mode_t {
+    TEST_MODE_COOL,
+    TEST_MODE_HEAT,
+    TEST_MODE_FAN,
+    TEST_MODE_DRY
+};
+
+// Global objects
+IRMitsubishiHeavy88Ac ac(IR_LED_PIN);  // Pass pin directly to constructor
+
+const uint16_t kIrLed = 4;  // GPIO pin for IR LED (adjust as needed)
+IRsend irsend(kIrLed);      // Create IRsend instance
+
+// Global temperature/humidity values
+float current_temperature = 22.0;
+float current_humidity = 50.0;
+
+// Helper function to convert mode to string
+const char* getModeString(uint8_t mode) {
+    switch(mode) {
+        case kMitsubishiHeavyCool: return "Cool";
+        case kMitsubishiHeavyHeat: return "Heat";
+        case kMitsubishiHeavyDry: return "Dry";
+        case kMitsubishiHeavyFan: return "Fan";
+        case kMitsubishiHeavyAuto: return "Auto";
+        default: return "Unknown";
+    }
+}
+
+// Helper function to convert fan speed to string
+const char* getFanString(uint8_t fan) {
+    switch(fan) {
+        case kMitsubishiHeavy152FanAuto: return "Auto";
+        case kMitsubishiHeavy152FanLow: return "Low";
+        case kMitsubishiHeavy152FanMed: return "Medium";
+        case kMitsubishiHeavy152FanHigh: return "High";
+        case kMitsubishiHeavy152FanMax: return "Max";
+        case kMitsubishiHeavy152FanEcono: return "Econo";
+        case kMitsubishiHeavy152FanTurbo: return "Turbo";
+        default: return "Unknown";
+    }
+}
+
+// Helper function to convert swing to string
+const char* getSwingString(uint8_t swing) {
+    switch(swing) {
+        case kMitsubishiHeavy152SwingVOff: return "Off";
+        case kMitsubishiHeavy152SwingVAuto: return "Auto";
+        case kMitsubishiHeavy152SwingVHighest: return "Highest";
+        case kMitsubishiHeavy152SwingVHigh: return "High";
+        case kMitsubishiHeavy152SwingVMiddle: return "Middle";
+        case kMitsubishiHeavy152SwingVLow: return "Low";
+        case kMitsubishiHeavy152SwingVLowest: return "Lowest";
+        default: return "Unknown";
+    }
+}
+
+void setup_wifi() {
+    delay(10);
+    ESP_LOGI(TAG, "Connecting to WiFi...");
+    
+    // Add your WiFi credentials here
+    WiFi.begin("censored", "censored");
+    
+    while (WiFi.status() != WL_CONNECTED) {
+        delay(500);
+        Serial.print(".");
+    }
+    
+    ESP_LOGI(TAG, "WiFi connected");
+    ESP_LOGI(TAG, "IP address: %s", WiFi.localIP().toString().c_str());
+}
+void setup_sensors() {
+    ESP_LOGI(TAG, "Initializing sensors...");
+    
+    // Initialize IR sender
+    irsend.begin();
+    
+    ESP_LOGI(TAG, "IR sender initialized");
+    ESP_LOGI(TAG, "DHT sensor on GPIO %d", DHT_GPIO);
+}
+
+void setup_ac_state(ac_test_mode_t mode) {
+    ESP_LOGI(TAG, "Setting up AC state for test mode: %d", mode);
+    
+    // Turn on the AC
+    ac.on();
+    
+    // Set temperature to 22°C
+    ac.setTemp(22);
+    
+    // Configure based on test mode
+    switch(mode) {
+        case TEST_MODE_COOL:
+            ac.setMode(kMitsubishiHeavyCool);
+            ac.setFan(kMitsubishiHeavy88FanMed);
+            ac.setSwingVertical(kMitsubishiHeavy88SwingVAuto);
+            break;
+            
+        case TEST_MODE_HEAT:
+            ac.setMode(kMitsubishiHeavyHeat);
+            ac.setFan(kMitsubishiHeavy88FanHigh);
+            ac.setSwingVertical(kMitsubishiHeavy88SwingVMiddle);
+            break;
+            
+        case TEST_MODE_FAN:
+            ac.setMode(kMitsubishiHeavyFan);
+            ac.setFan(kMitsubishiHeavy88FanLow);
+            ac.setSwingVertical(kMitsubishiHeavy88SwingVOff);
+            break;
+            
+        case TEST_MODE_DRY:
+            ac.setMode(kMitsubishiHeavyDry);
+            ac.setFan(kMitsubishiHeavy88FanAuto);
+            ac.setSwingVertical(kMitsubishiHeavy88SwingVAuto);
+            break;
+    }
+    
+    // Log the current state
+    ESP_LOGI(TAG, "AC State configured:");
+    ESP_LOGI(TAG, "  Power: %s", ac.getPower() ? "On" : "Off");
+    ESP_LOGI(TAG, "  Mode: %s", getModeString(ac.getMode()));
+    ESP_LOGI(TAG, "  Temp: %d°C", ac.getTemp());
+    ESP_LOGI(TAG, "  Fan: %s", getFanString(ac.getFan()));
+    ESP_LOGI(TAG, "  Swing: %s", getSwingString(ac.getSwingVertical()));
+    
+    // Also print the full state string
+    ESP_LOGI(TAG, "Full state:\n%s", ac.toString().c_str());
+}
+
+void send_ac_command() {
+    ESP_LOGI(TAG, "Sending AC command...");
+    ac.send();
+    ESP_LOGI(TAG, "AC command sent");
+}
+
+void smart_ac_control() {
+    // Smart AC control based on temperature
+    if (current_temperature > 26.0) {
+        ESP_LOGI(TAG, "🔥 Hot! Setting AC to COOL mode");
+        ac.on();
+        ac.setMode(kMitsubishiHeavyCool);
+        ac.setTemp(22);
+        ac.setFan(kMitsubishiHeavy88FanMed);
+        send_ac_command();
+    } else if (current_temperature < 18.0) {
+        ESP_LOGI(TAG, "❄️  Cold! Setting AC to HEAT mode");
+        ac.on();
+        ac.setMode(kMitsubishiHeavyHeat);
+        ac.setTemp(24);
+        ac.setFan(kMitsubishiHeavy88FanMed);
+        send_ac_command();
+    } else if (current_temperature >= 20.0 && current_temperature <= 24.0) {
+        ESP_LOGI(TAG, "🌡️  Comfortable temperature - turning AC OFF");
+        ac.off();
+        send_ac_command();
+    }
+}
+
+void dht_task(void *pvParameters) {
+    ESP_LOGI(TAG, "DHT task started");
+    
+    while (1) {
+        // Read temperature and humidity using esp-idf-lib/dht
+        esp_err_t res = dht_read_float_data(DHT_TYPE, DHT_GPIO, &current_humidity, &current_temperature);
+        
+        if (res == ESP_OK) {
+            ESP_LOGI(TAG, "Temperature: %.1f°C, Humidity: %.1f%%", current_temperature, current_humidity);
+        } else {
+            ESP_LOGE(TAG, "DHT read failed: %s", esp_err_to_name(res));
+        }
+        
+        // Wait 5 seconds between readings
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
+void ac_control_task(void *pvParameters) {
+    ESP_LOGI(TAG, "AC control task started");
+    
+    static unsigned long last_control = 0;
+    const unsigned long CONTROL_INTERVAL = 30000; // 30 seconds
+    
+    while (1) {
+        // Run smart AC control every 30 seconds
+        if (millis() - last_control > CONTROL_INTERVAL) {
+            smart_ac_control();
+            last_control = millis();
+        }
+        
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+void test_ac_cycle_task(void *pvParameters) {
+    ESP_LOGI(TAG, "Test cycle task started");
+    
+    static ac_test_mode_t current_mode = TEST_MODE_COOL;
+    const unsigned long CHANGE_INTERVAL = 60000; // 60 seconds
+    
+    // Uncomment this block to enable test cycling
+    /*
+    while (1) {
+        setup_ac_state(current_mode);
+        send_ac_command();
+        
+        // Move to next mode
+        current_mode = (ac_test_mode_t)((current_mode + 1) % 4);
+        
+        vTaskDelay(pdMS_TO_TICKS(CHANGE_INTERVAL));
+    }
+    */
+    
+    // Delete this task if not testing
+    vTaskDelete(NULL);
+}
+
+void setup() {
+    Serial.begin(115200);
+    ESP_LOGI(TAG, "ESP32 AC Controller starting...");
+    
+    // Initialize components
+    setup_wifi();
+    setup_sensors();
+    
+    // Initial AC setup - turn it off
+    ac.off();
+    send_ac_command();
+    
+    ESP_LOGI(TAG, "Setup complete");
+}
+
+void loop() {
+    // Keep Arduino loop minimal since we're using FreeRTOS tasks
+    vTaskDelay(pdMS_TO_TICKS(1000));
+}
+
+// Arduino main function wrappers
+extern "C" void app_main() {
+    initArduino();
+    setup();
+    
+    // Create FreeRTOS tasks
+    xTaskCreate(dht_task, "dht_task", 4096, NULL, 5, NULL);
+    xTaskCreate(ac_control_task, "ac_control", 4096, NULL, 5, NULL);
+    xTaskCreate(test_ac_cycle_task, "test_cycle", 4096, NULL, 4, NULL);
+    
+    while (true) {
+        loop();
+    }
+}
